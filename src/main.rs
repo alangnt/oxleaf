@@ -190,7 +190,7 @@ impl Render for Counter {
                             .gap_2()
                             .child(
                                 div()
-                                    .id("increment")
+                                    .id("open-file")
                                     .px_4()
                                     .py_2()
                                     .bg(rgb(0x313244))
@@ -205,7 +205,7 @@ impl Render for Counter {
                             )
                             .child(
                                 div()
-                                    .id("increment")
+                                    .id("save")
                                     .px_4()
                                     .py_2()
                                     .bg(rgb(0x313244))
@@ -226,7 +226,7 @@ impl Render for Counter {
                     // Right tab
                     .child(
                         div()
-                            .id("increment")
+                            .id("compile")
                             .flex()
                             .items_center()
                             .gap_8()
