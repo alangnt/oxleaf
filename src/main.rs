@@ -60,9 +60,11 @@ impl Counter {
         let source = fs::read_to_string(&path).unwrap_or_default();
         let editor = cx.new(|cx| EditorState::new(window, cx).default_value(source));
         // Typing emits `Change`; loading text with `set_value` doesn't.
-        let _editor_changes = cx.subscribe(&editor, |this, _, event: &InputEvent, _| {
-            if matches!(event, InputEvent::Change) {
+        let _editor_changes = cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) && !this.dirty {
                 this.dirty = true;
+                // Redraw so the file label shows the unsaved marker.
+                cx.notify();
             }
         });
         Self {
@@ -74,12 +76,27 @@ impl Counter {
         }
     }
 
-    fn save(&mut self, cx: &App) -> Result<()> {
+    fn save(&mut self, cx: &mut Context<Self>) -> Result<()> {
         let source = self.editor.read(cx).value();
         fs::write(&self.path, source.as_str())
             .map_err(|err| anyhow::anyhow!("failed to save {}: {err}", self.path.display()))?;
         self.dirty = false;
+        cx.notify();
         Ok(())
+    }
+
+    /// The open file's name, with a dot when there are unsaved edits.
+    fn file_label(&self) -> String {
+        let name = self
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.path.display().to_string());
+        if self.dirty {
+            format!("{name} •")
+        } else {
+            name
+        }
     }
 
     /// Shows the system file picker and loads the chosen file into the editor.
@@ -204,6 +221,8 @@ impl Render for Counter {
                                     .child("Save"),
                             ),
                     )
+                    // Open file name
+                    .child(div().text_color(rgb(0xa6adc8)).child(self.file_label()))
                     // Right tab
                     .child(
                         div()
