@@ -1,18 +1,18 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{
     App, AppContext, AssetSource, Bounds, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, QuitMode, Render, SharedString, StatefulInteractiveElement, Styled, TaskExt,
-    Window, WindowBounds, WindowOptions, div, px, rgb, size, svg,
+    ParentElement, PathPromptOptions, QuitMode, Render, SharedString, StatefulInteractiveElement,
+    Styled, TaskExt, Window, WindowBounds, WindowOptions, div, px, rgb, size, svg,
 };
 
 use std::process::Command;
 
-const TEX_FILE: &str = "resume.tex";
+const DEFAULT_TEX_FILE: &str = "resume.tex";
 
 struct Assets {
     base: PathBuf,
@@ -46,20 +46,51 @@ impl AssetSource for Assets {
 struct Counter {
     count: i32,
     editor: Entity<EditorState>,
+    /// The .tex file shown in the editor; Save and Compile act on it.
+    path: PathBuf,
 }
 
 impl Counter {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let source = fs::read_to_string(TEX_FILE).unwrap_or_default();
+        let path = PathBuf::from(DEFAULT_TEX_FILE);
+        let source = fs::read_to_string(&path).unwrap_or_default();
         let editor = cx.new(|cx| EditorState::new(window, cx).default_value(source));
-        Self { count: 0, editor }
+        Self {
+            count: 0,
+            editor,
+            path,
+        }
     }
 
     fn save(&self, cx: &App) {
         let source = self.editor.read(cx).value();
-        if let Err(err) = fs::write(TEX_FILE, source.as_str()) {
-            eprintln!("failed to save {TEX_FILE}: {err}");
+        if let Err(err) = fs::write(&self.path, source.as_str()) {
+            eprintln!("failed to save {}: {err}", self.path.display());
         }
+    }
+
+    /// Shows the system file picker and loads the chosen file into the editor.
+    fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+
+        cx.spawn_in(window, async move |this, cx| {
+            // `None` means the picker was cancelled.
+            let Some(path) = paths.await??.and_then(|paths| paths.into_iter().next()) else {
+                return anyhow::Ok(());
+            };
+            let source = fs::read_to_string(&path)?;
+            this.update_in(cx, |this, window, cx| {
+                this.editor.update(cx, |editor, cx| editor.set_value(source, window, cx));
+                this.path = path;
+                cx.notify();
+            })
+        })
+        .detach_and_log_err(cx);
     }
 }
 
@@ -95,8 +126,8 @@ impl Render for Counter {
                                     .rounded_md()
                                     .cursor_pointer()
                                     .text_color(rgb(0xcdd6f4))
-                                    .on_click(cx.listener(|_, _, _, _| {
-                                        run_generate_pdf();
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_file(window, cx);
                                     }))
                                     .child("Open file"),
                             )
@@ -132,7 +163,7 @@ impl Render for Counter {
                             .text_color(rgb(0xcdd6f4))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.save(cx);
-                                run_generate_pdf();
+                                run_generate_pdf(&this.path);
                             }))
                             .child(svg().path("play.svg").size_4().text_color(rgb(0xffffff)))
                             .child("Compile"),
@@ -148,10 +179,22 @@ impl Render for Counter {
     }
 }
 
-fn run_generate_pdf() {
+/// Runs generate_pdf.sh on `tex_file`, from the file's own folder so the PDF lands next to it.
+fn run_generate_pdf(tex_file: &Path) {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("generate_pdf.sh");
+    let dir = tex_file
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let Some(name) = tex_file.file_stem() else {
+        eprintln!("not a file: {}", tex_file.display());
+        return;
+    };
+
     let status = Command::new("bash")
-        .arg("generate_pdf.sh")
-        .arg("resume")
+        .arg(script)
+        .arg(name)
+        .current_dir(dir)
         .status()
         .expect("failed to run");
 
