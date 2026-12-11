@@ -120,6 +120,23 @@ impl Counter {
             let Some(path) = paths.await??.and_then(|paths| paths.into_iter().next()) else {
                 return anyhow::Ok(());
             };
+            // The picker can't filter by type, so turn away anything that isn't .tex here.
+            if !is_tex_file(&path) {
+                let name = path.display().to_string();
+                cx.update(|window, cx| {
+                    window.prompt(
+                        PromptLevel::Warning,
+                        "Not a LaTeX file",
+                        Some(&format!(
+                            "{name} isn't a .tex file, so it can't be compiled."
+                        )),
+                        &["OK"],
+                        cx,
+                    )
+                })?
+                .await?;
+                return Ok(());
+            }
             let source = fs::read_to_string(&path)?;
             this.update_in(cx, |this, window, cx| {
                 this.editor.update(cx, |editor, cx| editor.set_value(source, window, cx));
@@ -219,6 +236,11 @@ impl Render for Counter {
                     .child(Editor::new(&self.editor).size_full()),
             )
     }
+}
+
+fn is_tex_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("tex"))
 }
 
 /// Runs generate_pdf.sh on `tex_file`, from the file's own folder so the PDF lands next to it.
