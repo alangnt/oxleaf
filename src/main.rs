@@ -5,6 +5,8 @@ use gpui::{
 };
 use gpui_platform::application;
 
+use std::process::Command;
+
 struct Counter {
     count: i32,
 }
@@ -26,43 +28,33 @@ impl Render for Counter {
                     .child(self.count.to_string()),
             )
             .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("decrement")
-                            .px_4()
-                            .py_2()
-                            .bg(rgb(0x313244))
-                            .hover(|style| style.bg(rgb(0x45475a)))
-                            .rounded_md()
-                            .cursor_pointer()
-                            .text_color(rgb(0xcdd6f4))
-                            .on_click(cx.listener(|counter, _, _, cx| {
-                                counter.count -= 1;
-                                cx.notify();
-                            }))
-                            .child("−"),
-                    )
-                    .child(
-                        div()
-                            .id("increment")
-                            .px_4()
-                            .py_2()
-                            .bg(rgb(0x313244))
-                            .hover(|style| style.bg(rgb(0x45475a)))
-                            .rounded_md()
-                            .cursor_pointer()
-                            .text_color(rgb(0xcdd6f4))
-                            .on_click(cx.listener(|counter, _, _, cx| {
-                                counter.count += 1;
-                                cx.notify();
-                            }))
-                            .child("+"),
-                    ),
+                div().flex().gap_2().child(
+                    div()
+                        .id("increment")
+                        .px_4()
+                        .py_2()
+                        .bg(rgb(0x313244))
+                        .hover(|style| style.bg(rgb(0x45475a)))
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_color(rgb(0xcdd6f4))
+                        .on_click(cx.listener(|_, _, _, _| {
+                            run_generate_pdf();
+                        }))
+                        .child("Generate"),
+                ),
             )
     }
+}
+
+fn run_generate_pdf() {
+    let status = Command::new("bash")
+        .arg("generate_pdf.sh")
+        .arg("resume")
+        .status()
+        .expect("failed to run");
+
+    println!("exited with: {status}");
 }
 
 fn main() {
