@@ -63,7 +63,11 @@ impl Counter {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let path = PathBuf::from(DEFAULT_TEX_FILE);
         let source = fs::read_to_string(&path).unwrap_or_default();
-        let editor = cx.new(|cx| EditorState::new(window, cx).default_value(source));
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("latex")
+                .default_value(source)
+        });
         // Typing emits `Change`; loading text with `set_value` doesn't.
         let _editor_changes = cx.subscribe(&editor, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) && !this.dirty {
