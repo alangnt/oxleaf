@@ -130,7 +130,8 @@ impl Render for Counter {
                             .rounded_md()
                             .cursor_pointer()
                             .text_color(rgb(0xcdd6f4))
-                            .on_click(cx.listener(|_, _, _, _| {
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save(cx);
                                 run_generate_pdf();
                             }))
                             .child(svg().path("play.svg").size_4().text_color(rgb(0xffffff)))
