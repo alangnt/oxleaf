@@ -6,7 +6,7 @@ use gpui_kit::component::input::{Editor, EditorState, InputEvent};
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{
     App, AppContext, AssetSource, Bounds, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, PromptLevel, QuitMode, Render, SharedString,
+    KeyBinding, ParentElement, PathPromptOptions, PromptLevel, QuitMode, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, TaskExt, Window, WindowBounds,
     WindowOptions, div, px, rgb, size, svg,
 };
@@ -14,6 +14,11 @@ use gpui_kit::{
 use std::process::Command;
 
 const DEFAULT_TEX_FILE: &str = "resume.tex";
+
+/// Key context of the main view; its shortcuts only apply inside it.
+const KEY_CONTEXT: &str = "LatexBuilder";
+
+gpui_kit::actions!(latex_builder, [Save]);
 
 struct Assets {
     base: PathBuf,
@@ -170,6 +175,12 @@ impl Render for Counter {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Box
         div()
+            .key_context(KEY_CONTEXT)
+            .on_action(cx.listener(|this, _: &Save, _, cx| {
+                if let Err(err) = this.save(cx) {
+                    eprintln!("{err}");
+                }
+            }))
             .flex()
             .flex_col()
             .gap_4()
@@ -292,6 +303,12 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
+            let save_key = if cfg!(target_os = "macos") {
+                "cmd-s"
+            } else {
+                "ctrl-s"
+            };
+            cx.bind_keys([KeyBinding::new(save_key, Save, Some(KEY_CONTEXT))]);
             Theme::change(ThemeMode::Dark, None, cx);
 
             let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
