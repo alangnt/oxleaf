@@ -1,15 +1,20 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::Result;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent};
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{
-    App, AppContext, AssetSource, Bounds, Context, Entity, InteractiveElement, IntoElement,
-    KeyBinding, ParentElement, PathPromptOptions, PromptLevel, QuitMode, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, TaskExt, Window, WindowBounds,
-    WindowOptions, div, px, rgb, size, svg,
+    App, AppContext, AssetSource, Bounds, Context, Entity, Image, ImageFormat, InteractiveElement,
+    IntoElement, KeyBinding, ParentElement, PathPromptOptions, PromptLevel, QuitMode, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TaskExt, Window,
+    WindowBounds, WindowOptions, div, img, prelude::FluentBuilder as _, px, rgb, size, svg,
 };
+use hayro::hayro_interpret::InterpreterSettings;
+use hayro::hayro_syntax::Pdf;
+use hayro::vello_cpu::color::palette::css::WHITE;
+use hayro::{PixmapSettings, RenderCache, RenderSettings};
 
 use std::process::Command;
 
@@ -17,6 +22,9 @@ const DEFAULT_TEX_FILE: &str = "resume.tex";
 
 /// Key context of the main view; its shortcuts only apply inside it.
 const KEY_CONTEXT: &str = "LatexBuilder";
+
+/// Pixels per PDF point when rendering the preview. 2 keeps text sharp on Retina screens.
+const PREVIEW_SCALE: f32 = 2.0;
 
 gpui_kit::actions!(latex_builder, [Save]);
 
@@ -56,6 +64,12 @@ struct Counter {
     path: PathBuf,
     /// True when the editor has edits that aren't saved to `path` yet.
     dirty: bool,
+    /// The compiled PDF's pages, rendered as PNG images.
+    preview: Vec<Arc<Image>>,
+    /// True while the preview is being rendered.
+    preview_loading: bool,
+    /// The render in progress; replacing it cancels the previous one.
+    _preview_task: Option<Task<()>>,
     _editor_changes: Subscription,
 }
 
@@ -76,13 +90,80 @@ impl Counter {
                 cx.notify();
             }
         });
-        Self {
+        let mut this = Self {
             count: 0,
             editor,
             path,
             dirty: false,
+            preview: Vec::new(),
+            preview_loading: false,
+            _preview_task: None,
             _editor_changes,
-        }
+        };
+        this.refresh_preview(cx);
+        this
+    }
+
+    /// Re-renders the PDF next to the open .tex file, off the UI thread.
+    fn refresh_preview(&mut self, cx: &mut Context<Self>) {
+        let pdf_path = self.path.with_extension("pdf");
+        let pages = cx
+            .background_executor()
+            .spawn(async move { render_pdf_pages(&pdf_path) });
+
+        self.preview_loading = true;
+        self._preview_task = Some(cx.spawn(async move |this, cx| {
+            let pages = pages.await;
+            this.update(cx, |this, cx| {
+                this.preview = match pages {
+                    Ok(pages) => pages
+                        .into_iter()
+                        .map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png)))
+                        .collect(),
+                    Err(err) => {
+                        eprintln!("{err:#}");
+                        Vec::new()
+                    }
+                };
+                this.preview_loading = false;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn render_preview(&self) -> impl IntoElement {
+        let placeholder = if self.preview_loading {
+            "Rendering PDF…"
+        } else {
+            "No PDF yet. Click Compile to build it."
+        };
+        div()
+            .id("preview")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .p_4()
+            .rounded_md()
+            .bg(rgb(0x313244))
+            .when(self.preview.is_empty(), |preview| {
+                preview
+                    .items_center()
+                    .justify_center()
+                    .text_color(rgb(0xa6adc8))
+                    .child(placeholder)
+            })
+            // `img` keeps the page's aspect ratio, so a full width gives the right height.
+            .children(
+                self.preview
+                    .iter()
+                    .map(|page| img(page.clone()).w_full().flex_shrink_0()),
+            )
     }
 
     fn save(&mut self, cx: &mut Context<Self>) -> Result<()> {
@@ -168,7 +249,7 @@ impl Counter {
                 this.editor.update(cx, |editor, cx| editor.set_value(source, window, cx));
                 this.path = path;
                 this.dirty = false;
-                cx.notify();
+                this.refresh_preview(cx);
             })
         })
         .detach_and_log_err(cx);
@@ -254,7 +335,10 @@ impl Render for Counter {
                             .text_color(rgb(0xcdd6f4))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 match this.save(cx) {
-                                    Ok(()) => run_generate_pdf(&this.path),
+                                    Ok(()) => {
+                                        run_generate_pdf(&this.path);
+                                        this.refresh_preview(cx);
+                                    }
                                     Err(err) => eprintln!("{err}"),
                                 }
                             }))
@@ -262,14 +346,54 @@ impl Render for Counter {
                             .child("Compile"),
                     ),
             )
-            // Editor
+            // Editor on the left, PDF preview on the right
             .child(
                 div()
+                    .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(Editor::new(&self.editor).size_full()),
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Editor::new(&self.editor).size_full()),
+                    )
+                    .child(self.render_preview()),
             )
     }
+}
+
+/// Renders every page of `pdf_path` to PNG. A missing PDF gives no pages.
+fn render_pdf_pages(pdf_path: &Path) -> Result<Vec<Vec<u8>>> {
+    if !pdf_path.exists() {
+        return Ok(Vec::new());
+    }
+    let pdf = Pdf::new(fs::read(pdf_path)?)
+        .map_err(|err| anyhow::anyhow!("can't read {}: {err:?}", pdf_path.display()))?;
+
+    let cache = RenderCache::new();
+    let interpreter_settings = InterpreterSettings::default();
+    let render_settings = RenderSettings::default();
+    let pixmap_settings = PixmapSettings {
+        x_scale: PREVIEW_SCALE,
+        y_scale: PREVIEW_SCALE,
+        bg_color: WHITE,
+    };
+    pdf.pages()
+        .iter()
+        .map(|page| {
+            hayro::render(
+                page,
+                &cache,
+                &interpreter_settings,
+                &render_settings,
+                &pixmap_settings,
+            )
+            .into_png()
+            .map_err(|err| anyhow::anyhow!("can't encode page: {err}"))
+        })
+        .collect()
 }
 
 fn is_tex_file(path: &Path) -> bool {
