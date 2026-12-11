@@ -2,12 +2,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent};
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{
     App, AppContext, AssetSource, Bounds, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, QuitMode, Render, SharedString, StatefulInteractiveElement,
-    Styled, TaskExt, Window, WindowBounds, WindowOptions, div, px, rgb, size, svg,
+    ParentElement, PathPromptOptions, PromptLevel, QuitMode, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, TaskExt, Window, WindowBounds,
+    WindowOptions, div, px, rgb, size, svg,
 };
 
 use std::process::Command;
@@ -48,6 +49,9 @@ struct Counter {
     editor: Entity<EditorState>,
     /// The .tex file shown in the editor; Save and Compile act on it.
     path: PathBuf,
+    /// True when the editor has edits that aren't saved to `path` yet.
+    dirty: bool,
+    _editor_changes: Subscription,
 }
 
 impl Counter {
@@ -55,30 +59,63 @@ impl Counter {
         let path = PathBuf::from(DEFAULT_TEX_FILE);
         let source = fs::read_to_string(&path).unwrap_or_default();
         let editor = cx.new(|cx| EditorState::new(window, cx).default_value(source));
+        // Typing emits `Change`; loading text with `set_value` doesn't.
+        let _editor_changes = cx.subscribe(&editor, |this, _, event: &InputEvent, _| {
+            if matches!(event, InputEvent::Change) {
+                this.dirty = true;
+            }
+        });
         Self {
             count: 0,
             editor,
             path,
+            dirty: false,
+            _editor_changes,
         }
     }
 
-    fn save(&self, cx: &App) {
+    fn save(&mut self, cx: &App) -> Result<()> {
         let source = self.editor.read(cx).value();
-        if let Err(err) = fs::write(&self.path, source.as_str()) {
-            eprintln!("failed to save {}: {err}", self.path.display());
-        }
+        fs::write(&self.path, source.as_str())
+            .map_err(|err| anyhow::anyhow!("failed to save {}: {err}", self.path.display()))?;
+        self.dirty = false;
+        Ok(())
     }
 
     /// Shows the system file picker and loads the chosen file into the editor.
+    /// If there are unsaved edits, asks to save them first.
     fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Open".into()),
-        });
+        let dirty = self.dirty;
+        let name = self.path.display().to_string();
 
         cx.spawn_in(window, async move |this, cx| {
+            if dirty {
+                let answer = cx
+                    .update(|window, cx| {
+                        window.prompt(
+                            PromptLevel::Warning,
+                            &format!("Save changes to {name}?"),
+                            Some("Your changes will be lost if you don't save them."),
+                            &["Save", "Don't Save", "Cancel"],
+                            cx,
+                        )
+                    })?
+                    .await?;
+                match answer {
+                    0 => this.update(cx, |this, cx| this.save(cx))??,
+                    1 => {}
+                    _ => return anyhow::Ok(()),
+                }
+            }
+
+            let paths = cx.update(|_, cx| {
+                cx.prompt_for_paths(PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: Some("Open".into()),
+                })
+            })?;
             // `None` means the picker was cancelled.
             let Some(path) = paths.await??.and_then(|paths| paths.into_iter().next()) else {
                 return anyhow::Ok(());
@@ -87,6 +124,7 @@ impl Counter {
             this.update_in(cx, |this, window, cx| {
                 this.editor.update(cx, |editor, cx| editor.set_value(source, window, cx));
                 this.path = path;
+                this.dirty = false;
                 cx.notify();
             })
         })
@@ -142,7 +180,9 @@ impl Render for Counter {
                                     .cursor_pointer()
                                     .text_color(rgb(0xcdd6f4))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save(cx);
+                                        if let Err(err) = this.save(cx) {
+                                            eprintln!("{err}");
+                                        }
                                     }))
                                     .child("Save"),
                             ),
@@ -162,8 +202,10 @@ impl Render for Counter {
                             .cursor_pointer()
                             .text_color(rgb(0xcdd6f4))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.save(cx);
-                                run_generate_pdf(&this.path);
+                                match this.save(cx) {
+                                    Ok(()) => run_generate_pdf(&this.path),
+                                    Err(err) => eprintln!("{err}"),
+                                }
                             }))
                             .child(svg().path("play.svg").size_4().text_color(rgb(0xffffff)))
                             .child("Compile"),
