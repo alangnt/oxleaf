@@ -21,12 +21,12 @@ use std::process::Command;
 const DEFAULT_TEX_FILE: &str = "resume.tex";
 
 /// Key context of the main view; its shortcuts only apply inside it.
-const KEY_CONTEXT: &str = "LatexBuilder";
+const KEY_CONTEXT: &str = "Oxleaf";
 
 /// Pixels per PDF point when rendering the preview. 2 keeps text sharp on Retina screens.
 const PREVIEW_SCALE: f32 = 2.0;
 
-gpui_kit::actions!(latex_builder, [Save]);
+gpui_kit::actions!(oxleaf, [Save]);
 
 struct Assets {
     base: PathBuf,
@@ -64,8 +64,7 @@ struct PreviewPage {
     aspect_ratio: f32,
 }
 
-struct Counter {
-    count: i32,
+struct Oxleaf {
     editor: Entity<EditorState>,
     /// The .tex file shown in the editor; Save and Compile act on it.
     path: PathBuf,
@@ -80,7 +79,7 @@ struct Counter {
     _editor_changes: Subscription,
 }
 
-impl Counter {
+impl Oxleaf {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let path = PathBuf::from(DEFAULT_TEX_FILE);
         let source = fs::read_to_string(&path).unwrap_or_default();
@@ -98,7 +97,6 @@ impl Counter {
             }
         });
         let mut this = Self {
-            count: 0,
             editor,
             path,
             dirty: false,
@@ -260,7 +258,8 @@ impl Counter {
             }
             let source = fs::read_to_string(&path)?;
             this.update_in(cx, |this, window, cx| {
-                this.editor.update(cx, |editor, cx| editor.set_value(source, window, cx));
+                this.editor
+                    .update(cx, |editor, cx| editor.set_value(source, window, cx));
                 this.path = path;
                 this.dirty = false;
                 this.refresh_preview(cx);
@@ -270,7 +269,7 @@ impl Counter {
     }
 }
 
-impl Render for Counter {
+impl Render for Oxleaf {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Box
         div()
@@ -347,14 +346,12 @@ impl Render for Counter {
                             .rounded_md()
                             .cursor_pointer()
                             .text_color(rgb(0xcdd6f4))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                match this.save(cx) {
-                                    Ok(()) => {
-                                        run_generate_pdf(&this.path);
-                                        this.refresh_preview(cx);
-                                    }
-                                    Err(err) => eprintln!("{err}"),
+                            .on_click(cx.listener(|this, _, _, cx| match this.save(cx) {
+                                Ok(()) => {
+                                    run_generate_pdf(&this.path);
+                                    this.refresh_preview(cx);
                                 }
+                                Err(err) => eprintln!("{err}"),
                             }))
                             .child(svg().path("play.svg").size_4().text_color(rgb(0xffffff)))
                             .child("Compile"),
@@ -463,7 +460,7 @@ fn main() {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| cx.new(|cx| Counter::new(window, cx)),
+                |window, cx| cx.new(|cx| Oxleaf::new(window, cx)),
             )
             .detach_and_log_err(cx);
             cx.activate(true);
