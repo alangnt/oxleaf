@@ -57,6 +57,13 @@ impl AssetSource for Assets {
     }
 }
 
+/// One rendered page of the PDF preview.
+struct PreviewPage {
+    image: Arc<Image>,
+    /// Width divided by height, to size the page box from the panel width.
+    aspect_ratio: f32,
+}
+
 struct Counter {
     count: i32,
     editor: Entity<EditorState>,
@@ -65,7 +72,7 @@ struct Counter {
     /// True when the editor has edits that aren't saved to `path` yet.
     dirty: bool,
     /// The compiled PDF's pages, rendered as PNG images.
-    preview: Vec<Arc<Image>>,
+    preview: Vec<PreviewPage>,
     /// True while the preview is being rendered.
     preview_loading: bool,
     /// The render in progress; replacing it cancels the previous one.
@@ -118,7 +125,10 @@ impl Counter {
                 this.preview = match pages {
                     Ok(pages) => pages
                         .into_iter()
-                        .map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png)))
+                        .map(|(png, aspect_ratio)| PreviewPage {
+                            image: Arc::new(Image::from_bytes(ImageFormat::Png, png)),
+                            aspect_ratio,
+                        })
                         .collect(),
                     Err(err) => {
                         eprintln!("{err:#}");
@@ -158,12 +168,16 @@ impl Counter {
                     .text_color(rgb(0xa6adc8))
                     .child(placeholder)
             })
-            // `img` keeps the page's aspect ratio, so a full width gives the right height.
-            .children(
-                self.preview
-                    .iter()
-                    .map(|page| img(page.clone()).w_full().flex_shrink_0()),
-            )
+            // `img` only derives its height from a width in pixels; with a relative width it
+            // takes the image's full pixel height. So size each page with a box that has the
+            // page's aspect ratio, and let the image fill it.
+            .children(self.preview.iter().map(|page| {
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .aspect_ratio(page.aspect_ratio)
+                    .child(img(page.image.clone()).size_full())
+            }))
     }
 
     fn save(&mut self, cx: &mut Context<Self>) -> Result<()> {
@@ -364,8 +378,8 @@ impl Render for Counter {
     }
 }
 
-/// Renders every page of `pdf_path` to PNG. A missing PDF gives no pages.
-fn render_pdf_pages(pdf_path: &Path) -> Result<Vec<Vec<u8>>> {
+/// Renders every page of `pdf_path` to PNG, with its aspect ratio. A missing PDF gives no pages.
+fn render_pdf_pages(pdf_path: &Path) -> Result<Vec<(Vec<u8>, f32)>> {
     if !pdf_path.exists() {
         return Ok(Vec::new());
     }
@@ -383,15 +397,18 @@ fn render_pdf_pages(pdf_path: &Path) -> Result<Vec<Vec<u8>>> {
     pdf.pages()
         .iter()
         .map(|page| {
-            hayro::render(
+            let pixmap = hayro::render(
                 page,
                 &cache,
                 &interpreter_settings,
                 &render_settings,
                 &pixmap_settings,
-            )
-            .into_png()
-            .map_err(|err| anyhow::anyhow!("can't encode page: {err}"))
+            );
+            let aspect_ratio = f32::from(pixmap.width()) / f32::from(pixmap.height());
+            let png = pixmap
+                .into_png()
+                .map_err(|err| anyhow::anyhow!("can't encode page: {err}"))?;
+            Ok((png, aspect_ratio))
         })
         .collect()
 }
