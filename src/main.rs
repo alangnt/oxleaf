@@ -1,9 +1,14 @@
+mod compile;
+
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
-use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use compile::CompileError;
+use gpui_kit::component::highlighter::{Diagnostic, DiagnosticSeverity};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position};
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{
     App, AppContext, AssetSource, Bounds, Context, Entity, Image, ImageFormat, InteractiveElement,
@@ -15,8 +20,6 @@ use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
-
-use std::process::Command;
 
 const DEFAULT_TEX_FILE: &str = "resume.tex";
 
@@ -76,6 +79,8 @@ struct Oxleaf {
     preview_loading: bool,
     /// The render in progress; replacing it cancels the previous one.
     _preview_task: Option<Task<()>>,
+    /// What went wrong in the last compile; empty if it worked.
+    compile_errors: Vec<CompileError>,
     _editor_changes: Subscription,
 }
 
@@ -103,6 +108,7 @@ impl Oxleaf {
             preview: Vec::new(),
             preview_loading: false,
             _preview_task: None,
+            compile_errors: Vec::new(),
             _editor_changes,
         };
         this.refresh_preview(cx);
@@ -187,6 +193,94 @@ impl Oxleaf {
         Ok(())
     }
 
+    /// Saves the file and builds its PDF. On failure, marks the errors in the editor; the PDF
+    /// stays as it was before.
+    fn compile(&mut self, cx: &mut Context<Self>) {
+        let result = match self.save(cx) {
+            Ok(()) => {
+                let source = self.editor.read(cx).value();
+                compile::compile(&self.path, source.as_str())
+            }
+            Err(err) => Err(vec![CompileError::general(err.to_string())]),
+        };
+        self.compile_errors = result.err().unwrap_or_default();
+        self.mark_errors(cx);
+        self.refresh_preview(cx);
+    }
+
+    /// Underlines the lines of `compile_errors` in the editor, replacing earlier marks.
+    /// The editor removes the marks by itself when the text changes.
+    fn mark_errors(&mut self, cx: &mut Context<Self>) {
+        let source = self.editor.read(cx).value();
+        let mut marks: Vec<Diagnostic> = self
+            .compile_errors
+            .iter()
+            .filter_map(|error| {
+                let range = error_range(source.as_str(), error)?;
+                Some(
+                    Diagnostic::new(range, error.message.clone())
+                        .with_severity(DiagnosticSeverity::Error),
+                )
+            })
+            .collect();
+        // The editor looks marks up by position, so they have to be in order.
+        marks.sort_by_key(|mark| mark.range.start);
+
+        self.editor.update(cx, |editor, cx| {
+            let text = editor.text().clone();
+            if let Some(diagnostics) = editor.diagnostics_mut() {
+                diagnostics.reset(&text);
+                diagnostics.extend(marks);
+            }
+            cx.notify();
+        });
+    }
+
+    /// The errors of the last compile. Clicking one moves the cursor to its line.
+    fn render_errors(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = match self.compile_errors.len() {
+            1 => "Compile failed: 1 error".to_string(),
+            count => format!("Compile failed: {count} errors"),
+        };
+        div()
+            .id("errors")
+            .flex_shrink_0()
+            .max_h(px(160.0))
+            .overflow_y_scroll()
+            .p_4()
+            .rounded_md()
+            .bg(rgb(0x313244))
+            .text_color(rgb(0xcdd6f4))
+            .child(div().text_color(rgb(0xf38ba8)).child(title))
+            .children(self.compile_errors.iter().enumerate().map(|(ix, error)| {
+                let place = match (&error.file, error.line) {
+                    (Some(file), Some(line)) => format!("{file}, line {line}: "),
+                    (None, Some(line)) => format!("Line {line}: "),
+                    _ => String::new(),
+                };
+                let row = div()
+                    .id(ix)
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .child(format!("{place}{}", error.message));
+                // Only lines of the open file can be jumped to.
+                if error.file.is_some() || error.line.is_none() {
+                    return row;
+                }
+                let error = error.clone();
+                row.cursor_pointer()
+                    .hover(|style| style.bg(rgb(0x45475a)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.editor.update(cx, |editor, cx| {
+                            if let Some(range) = error_range(editor.value().as_str(), &error) {
+                                editor.set_cursor_position(range.start, window, cx);
+                            }
+                        });
+                    }))
+            }))
+    }
+
     /// The open file's name, with a dot when there are unsaved edits.
     fn file_label(&self) -> String {
         let name = self
@@ -262,6 +356,7 @@ impl Oxleaf {
                     .update(cx, |editor, cx| editor.set_value(source, window, cx));
                 this.path = path;
                 this.dirty = false;
+                this.compile_errors.clear();
                 this.refresh_preview(cx);
             })
         })
@@ -346,13 +441,7 @@ impl Render for Oxleaf {
                             .rounded_md()
                             .cursor_pointer()
                             .text_color(rgb(0xcdd6f4))
-                            .on_click(cx.listener(|this, _, _, cx| match this.save(cx) {
-                                Ok(()) => {
-                                    run_generate_pdf(&this.path);
-                                    this.refresh_preview(cx);
-                                }
-                                Err(err) => eprintln!("{err}"),
-                            }))
+                            .on_click(cx.listener(|this, _, _, cx| this.compile(cx)))
                             .child(svg().path("play.svg").size_4().text_color(rgb(0xffffff)))
                             .child("Compile"),
                     ),
@@ -372,6 +461,9 @@ impl Render for Oxleaf {
                     )
                     .child(self.render_preview()),
             )
+            .when(!self.compile_errors.is_empty(), |main| {
+                main.child(self.render_errors(cx))
+            })
     }
 }
 
@@ -415,26 +507,23 @@ fn is_tex_file(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("tex"))
 }
 
-/// Runs generate_pdf.sh on `tex_file`, from the file's own folder so the PDF lands next to it.
-fn run_generate_pdf(tex_file: &Path) {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("generate_pdf.sh");
-    let dir = tex_file
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let Some(name) = tex_file.file_stem() else {
-        eprintln!("not a file: {}", tex_file.display());
-        return;
-    };
-
-    let status = Command::new("bash")
-        .arg(script)
-        .arg(name)
-        .current_dir(dir)
-        .status()
-        .expect("failed to run");
-
-    println!("exited with: {status}");
+/// The text to underline for `error`, or `None` if it has no line in the open file.
+fn error_range(source: &str, error: &CompileError) -> Option<Range<Position>> {
+    if error.file.is_some() {
+        return None;
+    }
+    // LaTeX often notices an error on the blank line after it, and a blank line has nothing to
+    // underline. So take the last line with text, up to the reported one.
+    let (row, text) = source
+        .lines()
+        .enumerate()
+        .take(error.line?)
+        .filter(|(_, text)| !text.trim().is_empty())
+        .last()?;
+    // Columns count characters, not bytes.
+    let start = text.chars().take_while(|char| char.is_whitespace()).count();
+    let end = text.trim_end().chars().count();
+    Some(Position::new(row as u32, start as u32)..Position::new(row as u32, end as u32))
 }
 
 fn main() {
