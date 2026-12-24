@@ -9,6 +9,8 @@ Oxleaf is built with [GPUI](https://www.gpui.rs/), the UI framework behind the Z
 - **Code editor** with LaTeX syntax highlighting, line numbers, soft wrap, search (<kbd>⌘F</kbd>) and undo.
 - **PDF preview** of the compiled document, next to the editor. It refreshes after every compile and is rendered on a background thread, so the window stays responsive.
 - **One-click compile** with `latexmk`. Compiling saves the file first.
+- **Compile errors in the editor**: the lines that broke the build are underlined, with the message on hover, and listed below the editor. Click one to jump to its line.
+- **A failed compile keeps the old PDF**: the PDF on disk goes back to what it was before. Your `.tex` edits are kept.
 - **Open any `.tex` file** from the system file picker. If you have unsaved changes, Oxleaf asks to save them first.
 - **Unsaved-changes marker**: the file name shows a `•` until you save.
 
@@ -52,13 +54,14 @@ On startup, Oxleaf opens `resume.tex` from the folder you launched it in. If the
 ├── Cargo.toml        # Dependencies: gpui-kit (with syntect), hayro, anyhow
 ├── generate_pdf.sh   # Runs latexmk -pdf, then removes the helper files
 └── src/
-    ├── main.rs       # The whole app: window, editor, preview, compile
+    ├── main.rs       # The app: window, editor, preview, error list
+    ├── compile.rs    # Runs the script, reads LaTeX's errors, restores the PDF
     └── play.svg      # Icon of the Compile button
 ```
 
 ## Known limitations
 
 - **The window freezes while compiling.** `latexmk` runs on the UI thread. The PDF preview, rendered afterwards, does run in the background.
-- **Compile errors aren't shown in the app.** `latexmk`'s output goes to the terminal Oxleaf was started from. If the build fails, the preview keeps showing the last PDF on disk.
+- **Errors are only underlined in the open file.** Errors in files it includes are listed, but can't be clicked. `latexmk`'s full output is in the terminal Oxleaf was started from.
 - **The file picker shows every file type.** GPUI's picker can't filter by extension, so Oxleaf turns away files that don't end in `.tex` after you pick them.
 - **Folding works by braces only.** The highlighter recognises patterns but doesn't understand the document's structure, so `\begin…\end` blocks can't be folded.
