@@ -1,10 +1,15 @@
 #!/bin/bash
+# Builds $1.pdf from $1.tex. Exits with latexmk's status, so the app knows if it failed.
 file_name=$1
 
-latexmk -pdf $file_name.tex
+# Keep each error on one line; TeX wraps its output at 79 columns otherwise.
+export max_print_line=10000
 
-rm $file_name.aux
-rm $file_name.fdb_latexmk
-rm $file_name.fls
-rm $file_name.log
-rm $file_name.out
+# nonstopmode: report errors instead of waiting for an answer in the terminal.
+# file-line-error: start each error with "file:line:", which the app reads.
+latexmk -pdf -interaction=nonstopmode -file-line-error "$file_name.tex"
+status=$?
+
+rm -f "$file_name.aux" "$file_name.fdb_latexmk" "$file_name.fls" "$file_name.log" "$file_name.out"
+
+exit $status
