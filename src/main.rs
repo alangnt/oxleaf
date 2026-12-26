@@ -12,10 +12,11 @@ use gpui_kit::component::highlighter::{Diagnostic, DiagnosticSeverity};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position};
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{
-    App, AppContext, AssetSource, Bounds, Context, Entity, Image, ImageFormat, InteractiveElement,
-    IntoElement, KeyBinding, ParentElement, PathPromptOptions, PromptLevel, QuitMode, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TaskExt, Window,
-    WindowBounds, WindowOptions, div, img, prelude::FluentBuilder as _, px, rgb, size, svg,
+    App, AppContext, AssetSource, AsyncWindowContext, Bounds, Context, Entity, Image, ImageFormat,
+    InteractiveElement, IntoElement, KeyBinding, ParentElement, PathPromptOptions, PromptLevel,
+    QuitMode, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    TaskExt, WeakEntity, Window, WindowBounds, WindowOptions, div, img,
+    prelude::FluentBuilder as _, px, rgb, size, svg,
 };
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
@@ -84,6 +85,8 @@ struct Oxleaf {
     compile_errors: Vec<CompileError>,
     /// Why `path` couldn't be read. While set, saving is blocked, so the file isn't overwritten.
     load_error: Option<String>,
+    /// True while the "Save changes?" prompt is open, so it isn't shown twice.
+    asking_to_save: bool,
     _editor_changes: Subscription,
 }
 
@@ -121,8 +124,14 @@ impl Oxleaf {
             _preview_task: None,
             compile_errors: load_error.iter().map(CompileError::general).collect(),
             load_error,
+            asking_to_save: false,
             _editor_changes,
         };
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            view.update(cx, |this, cx| this.should_close(window, cx))
+                .unwrap_or(true)
+        });
         this.refresh_preview(cx);
         this
     }
@@ -311,30 +320,78 @@ impl Oxleaf {
         }
     }
 
+    /// Whether the window can close right away. If there are unsaved edits, it stays open and asks
+    /// to save them first; the answer then closes it.
+    fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.dirty {
+            return true;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            if Self::confirm_unsaved(&this, cx).await? {
+                cx.update(|window, _| window.remove_window())?;
+            }
+            anyhow::Ok(())
+        })
+        .detach_and_log_err(cx);
+        false
+    }
+
+    /// Asks to save the unsaved edits, if there are any. Returns whether to go on: false if the
+    /// user cancelled or the file couldn't be saved.
+    async fn confirm_unsaved(this: &WeakEntity<Self>, cx: &mut AsyncWindowContext) -> Result<bool> {
+        let (dirty, asking, name) = this.read_with(cx, |this, _| {
+            let name = this.path.display().to_string();
+            (this.dirty, this.asking_to_save, name)
+        })?;
+        if !dirty {
+            return Ok(true);
+        }
+        if asking {
+            return Ok(false);
+        }
+
+        this.update(cx, |this, _| this.asking_to_save = true)?;
+        let answer = cx
+            .update(|window, cx| {
+                window.prompt(
+                    PromptLevel::Warning,
+                    &format!("Save changes to {name}?"),
+                    Some("Your changes will be lost if you don't save them."),
+                    &["Save", "Don't Save", "Cancel"],
+                    cx,
+                )
+            })?
+            .await;
+        this.update(cx, |this, _| this.asking_to_save = false)?;
+
+        match answer? {
+            0 => {
+                let Err(err) = this.update(cx, |this, cx| this.save(cx))? else {
+                    return Ok(true);
+                };
+                cx.update(|window, cx| {
+                    window.prompt(
+                        PromptLevel::Critical,
+                        &format!("Can't save {name}"),
+                        Some(&err.to_string()),
+                        &["OK"],
+                        cx,
+                    )
+                })?
+                .await?;
+                Ok(false)
+            }
+            1 => Ok(true),
+            _ => Ok(false),
+        }
+    }
+
     /// Shows the system file picker and loads the chosen file into the editor.
     /// If there are unsaved edits, asks to save them first.
     fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dirty = self.dirty;
-        let name = self.path.display().to_string();
-
         cx.spawn_in(window, async move |this, cx| {
-            if dirty {
-                let answer = cx
-                    .update(|window, cx| {
-                        window.prompt(
-                            PromptLevel::Warning,
-                            &format!("Save changes to {name}?"),
-                            Some("Your changes will be lost if you don't save them."),
-                            &["Save", "Don't Save", "Cancel"],
-                            cx,
-                        )
-                    })?
-                    .await?;
-                match answer {
-                    0 => this.update(cx, |this, cx| this.save(cx))??,
-                    1 => {}
-                    _ => return anyhow::Ok(()),
-                }
+            if !Self::confirm_unsaved(&this, cx).await? {
+                return anyhow::Ok(());
             }
 
             let paths = cx.update(|_, cx| {
