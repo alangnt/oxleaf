@@ -5129,7 +5129,6 @@ dependencies = [
  "anyhow",
  "gpui-kit",
  "hayro",
- "unicode-segmentation",
 ]
 
 [[package]]
