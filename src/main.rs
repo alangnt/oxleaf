@@ -393,15 +393,11 @@ impl Oxleaf {
     }
 
     /// Shows the system file picker and loads the chosen file into the editor.
-    /// If there are unsaved edits, asks to save them first.
+    /// If there are unsaved edits, asks to save them before replacing them.
     async fn pick_and_load_file(
         this: &WeakEntity<Self>,
         cx: &mut AsyncWindowContext,
     ) -> Result<()> {
-        if !Self::confirm_unsaved(this, cx).await? {
-            return Ok(());
-        }
-
         let paths = cx.update(|_, cx| {
             cx.prompt_for_paths(PathPromptOptions {
                 files: true,
@@ -429,6 +425,11 @@ impl Oxleaf {
                 )
             })?
             .await?;
+            return Ok(());
+        }
+        // Ask only now: the editor stays usable while the picker is open, so there can be new edits.
+        // And read the file after that, as saving changes it if it's the one already open.
+        if !Self::confirm_unsaved(this, cx).await? {
             return Ok(());
         }
         let source = fs::read_to_string(&path)
