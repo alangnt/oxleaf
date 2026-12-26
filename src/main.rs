@@ -217,6 +217,16 @@ impl Oxleaf {
         Ok(())
     }
 
+    /// Saves the file, or shows why it can't. Returns whether it was saved.
+    fn save_or_show_error(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Err(err) = self.save(cx) else {
+            return true;
+        };
+        let title = format!("Can't save {}", self.path.display());
+        show_error(&title, &err, window, cx);
+        false
+    }
+
     /// Saves the file and builds its PDF. On failure, marks the errors in the editor; the PDF
     /// stays as it was before.
     fn compile(&mut self, cx: &mut Context<Self>) {
@@ -365,76 +375,73 @@ impl Oxleaf {
         this.update(cx, |this, _| this.asking_to_save = false)?;
 
         match answer? {
-            0 => {
-                let Err(err) = this.update(cx, |this, cx| this.save(cx))? else {
-                    return Ok(true);
-                };
-                cx.update(|window, cx| {
-                    window.prompt(
-                        PromptLevel::Critical,
-                        &format!("Can't save {name}"),
-                        Some(&err.to_string()),
-                        &["OK"],
-                        cx,
-                    )
-                })?
-                .await?;
-                Ok(false)
-            }
+            0 => this.update_in(cx, |this, window, cx| this.save_or_show_error(window, cx)),
             1 => Ok(true),
             _ => Ok(false),
         }
     }
 
-    /// Shows the system file picker and loads the chosen file into the editor.
-    /// If there are unsaved edits, asks to save them first.
+    /// Lets the user open another file, and shows the error if that fails.
     fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
-            if !Self::confirm_unsaved(&this, cx).await? {
-                return anyhow::Ok(());
+            if let Err(err) = Self::pick_and_load_file(&this, cx).await {
+                cx.update(|window, cx| show_error("Can't open the file", &err, window, cx))?;
             }
-
-            let paths = cx.update(|_, cx| {
-                cx.prompt_for_paths(PathPromptOptions {
-                    files: true,
-                    directories: false,
-                    multiple: false,
-                    prompt: Some("Open".into()),
-                })
-            })?;
-            // `None` means the picker was cancelled.
-            let Some(path) = paths.await??.and_then(|paths| paths.into_iter().next()) else {
-                return anyhow::Ok(());
-            };
-            // The picker can't filter by type, so turn away anything that isn't .tex here.
-            if !is_tex_file(&path) {
-                let name = path.display().to_string();
-                cx.update(|window, cx| {
-                    window.prompt(
-                        PromptLevel::Warning,
-                        "Not a LaTeX file",
-                        Some(&format!(
-                            "{name} isn't a .tex file, so it can't be compiled."
-                        )),
-                        &["OK"],
-                        cx,
-                    )
-                })?
-                .await?;
-                return Ok(());
-            }
-            let source = fs::read_to_string(&path)?;
-            this.update_in(cx, |this, window, cx| {
-                this.editor
-                    .update(cx, |editor, cx| editor.set_value(source, window, cx));
-                this.path = path;
-                this.dirty = false;
-                this.compile_errors.clear();
-                this.load_error = None;
-                this.refresh_preview(cx);
-            })
+            anyhow::Ok(())
         })
         .detach_and_log_err(cx);
+    }
+
+    /// Shows the system file picker and loads the chosen file into the editor.
+    /// If there are unsaved edits, asks to save them first.
+    async fn pick_and_load_file(
+        this: &WeakEntity<Self>,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<()> {
+        if !Self::confirm_unsaved(this, cx).await? {
+            return Ok(());
+        }
+
+        let paths = cx.update(|_, cx| {
+            cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Open".into()),
+            })
+        })?;
+        // `None` means the picker was cancelled.
+        let Some(path) = paths.await??.and_then(|paths| paths.into_iter().next()) else {
+            return Ok(());
+        };
+        // The picker can't filter by type, so turn away anything that isn't .tex here.
+        if !is_tex_file(&path) {
+            let name = path.display().to_string();
+            cx.update(|window, cx| {
+                window.prompt(
+                    PromptLevel::Warning,
+                    "Not a LaTeX file",
+                    Some(&format!(
+                        "{name} isn't a .tex file, so it can't be compiled."
+                    )),
+                    &["OK"],
+                    cx,
+                )
+            })?
+            .await?;
+            return Ok(());
+        }
+        let source = fs::read_to_string(&path)
+            .map_err(|err| anyhow::anyhow!("can't read {}: {err}", path.display()))?;
+        this.update_in(cx, |this, window, cx| {
+            this.editor
+                .update(cx, |editor, cx| editor.set_value(source, window, cx));
+            this.path = path;
+            this.dirty = false;
+            this.compile_errors.clear();
+            this.load_error = None;
+            this.refresh_preview(cx);
+        })
     }
 }
 
@@ -443,10 +450,8 @@ impl Render for Oxleaf {
         // Box
         div()
             .key_context(KEY_CONTEXT)
-            .on_action(cx.listener(|this, _: &Save, _, cx| {
-                if let Err(err) = this.save(cx) {
-                    eprintln!("{err}");
-                }
+            .on_action(cx.listener(|this, _: &Save, window, cx| {
+                this.save_or_show_error(window, cx);
             }))
             .flex()
             .flex_col()
@@ -491,10 +496,8 @@ impl Render for Oxleaf {
                                     .rounded_md()
                                     .cursor_pointer()
                                     .text_color(rgb(0xcdd6f4))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Err(err) = this.save(cx) {
-                                            eprintln!("{err}");
-                                        }
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_or_show_error(window, cx);
                                     }))
                                     .child("Save"),
                             ),
@@ -539,6 +542,18 @@ impl Render for Oxleaf {
                 main.child(self.render_errors(cx))
             })
     }
+}
+
+/// Shows `err` in a dialog with an OK button.
+fn show_error(title: &str, err: &anyhow::Error, window: &mut Window, cx: &mut App) {
+    // There is only one answer, so don't wait for it.
+    drop(window.prompt(
+        PromptLevel::Critical,
+        title,
+        Some(&err.to_string()),
+        &["OK"],
+        cx,
+    ));
 }
 
 /// Renders every page of `pdf_path` to PNG, with its aspect ratio. A missing PDF gives no pages.
