@@ -34,7 +34,10 @@ const LATIN_1: &[u8] = b"caf\xe9";
 type AppWindow = WindowHandle<Oxleaf>;
 
 fn open_app(path: &Path, cx: &mut TestAppContext) -> AppWindow {
-    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        set_up_shortcuts_and_menu(cx);
+    });
     let path = path.to_path_buf();
     let window = cx.add_window(|window, cx| Oxleaf::new(path, window, cx));
     cx.run_until_parked();
@@ -348,6 +351,64 @@ fn reopening_the_open_file_shows_what_was_just_saved(cx: &mut TestAppContext) {
     pick(Some(&path), cx);
     answer("Save", cx);
     assert_eq!(state(window, cx), saved(&path, &text));
+}
+
+// Quitting with the shortcut or the menu
+
+fn press_quit(window: AppWindow, cx: &mut TestAppContext) {
+    VisualTestContext::from_window(window.into(), cx).simulate_keystrokes(QUIT_KEY);
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn quit_without_edits_closes_at_once(cx: &mut TestAppContext) {
+    let dir = TempDir::new("shortcut-clean");
+    // Without a click in the editor first, nothing has the focus.
+    let window = open_app(&dir.file("a.tex", "old"), cx);
+    press_quit(window, cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(!is_open(cx));
+}
+
+#[gpui_kit::test]
+fn quit_asks_about_unsaved_edits(cx: &mut TestAppContext) {
+    let dir = TempDir::new("shortcut-edits");
+    let path = dir.file("a.tex", "old");
+    let window = open_app(&path, cx);
+    let text = type_edit(window, cx);
+
+    press_quit(window, cx);
+    press_quit(window, cx);
+    assert_prompt("Save changes", cx);
+    answer("Cancel", cx);
+    assert!(!cx.has_pending_prompt(), "asked twice");
+    assert!(is_open(cx));
+    assert_eq!(state(window, cx).text, text);
+
+    press_quit(window, cx);
+    answer("Save", cx);
+    assert!(!is_open(cx));
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    assert!(!dir.0.join("a.tex.unsaved").exists());
+}
+
+#[gpui_kit::test]
+fn the_menu_can_quit(cx: &mut TestAppContext) {
+    let dir = TempDir::new("menu");
+    let window = open_app(&dir.file("a.tex", "old"), cx);
+    type_edit(window, cx);
+
+    let menus = cx.update(|cx| cx.get_menus()).unwrap();
+    assert_eq!(menus[0].items.len(), 1);
+    window
+        .update(cx, |_, window, cx| {
+            // macOS greys out the item otherwise.
+            assert!(window.is_action_available(&Quit, cx));
+        })
+        .unwrap();
+    cx.update(|cx| cx.dispatch_action(&Quit));
+    cx.run_until_parked();
+    assert_prompt("Save changes", cx);
 }
 
 // Quitting without closing the window, such as from the Dock

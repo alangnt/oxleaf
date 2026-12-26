@@ -45,6 +45,7 @@ On startup, Oxleaf opens `resume.tex` from the folder you launched it in. If the
 | Save | **Save** or <kbd>⌘S</kbd> (<kbd>Ctrl</kbd>+<kbd>S</kbd> on Linux and Windows) |
 | Build the PDF | **Compile** |
 | Search in the file | <kbd>⌘F</kbd> |
+| Quit | **Oxleaf → Quit Oxleaf** or <kbd>⌘Q</kbd> (<kbd>Ctrl</kbd>+<kbd>Q</kbd> on Linux and Windows) |
 
 **Compile** saves the file, then runs `generate_pdf.sh`. The PDF is written next to the `.tex` file, with the same name (`thesis.tex` → `thesis.pdf`), and the preview shows it. The script deletes `latexmk`'s helper files (`.aux`, `.log`, …) afterwards.
 

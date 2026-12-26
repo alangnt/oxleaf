@@ -15,9 +15,9 @@ use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position};
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{
     App, AppContext, AssetSource, AsyncWindowContext, Bounds, Context, Entity, Image, ImageFormat,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement, PathPromptOptions, PromptLevel,
-    QuitMode, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    TaskExt, WeakEntity, Window, WindowBounds, WindowOptions, div, img,
+    InteractiveElement, IntoElement, KeyBinding, Menu, MenuItem, ParentElement, PathPromptOptions,
+    PromptLevel, QuitMode, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Task, TaskExt, WeakEntity, Window, WindowBounds, WindowOptions, div, img,
     prelude::FluentBuilder as _, px, rgb, size, svg,
 };
 use hayro::hayro_interpret::InterpreterSettings;
@@ -33,7 +33,18 @@ const KEY_CONTEXT: &str = "Oxleaf";
 /// Pixels per PDF point when rendering the preview. 2 keeps text sharp on Retina screens.
 const PREVIEW_SCALE: f32 = 2.0;
 
-gpui_kit::actions!(oxleaf, [Save]);
+const SAVE_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-s"
+} else {
+    "ctrl-s"
+};
+const QUIT_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-q"
+} else {
+    "ctrl-q"
+};
+
+gpui_kit::actions!(oxleaf, [Save, Quit]);
 
 struct Assets {
     base: PathBuf,
@@ -149,6 +160,23 @@ impl Oxleaf {
         window.on_window_should_close(cx, move |window, cx| {
             view.update(cx, |this, cx| this.should_close(window, cx))
                 .unwrap_or(true)
+        });
+        // Quit closes the window, which asks about unsaved edits; the app ends with its last window.
+        let view = cx.weak_entity();
+        let handle = window.window_handle();
+        App::on_action(cx, move |_: &Quit, cx| {
+            let view = view.clone();
+            // The window can't be updated while it's still handling the shortcut.
+            cx.defer(move |cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        let close = view.update(cx, |this, cx| this.should_close(window, cx));
+                        if close.unwrap_or(true) {
+                            window.remove_window();
+                        }
+                    })
+                    .ok();
+            });
         });
         this.refresh_preview(cx);
         this.offer_rescued_edits(window, cx);
@@ -686,6 +714,15 @@ fn error_range(source: &str, error: &CompileError) -> Option<Range<Position>> {
     Some(Position::new(row as u32, start as u32)..Position::new(row as u32, end as u32))
 }
 
+fn set_up_shortcuts_and_menu(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new(SAVE_KEY, Save, Some(KEY_CONTEXT)),
+        KeyBinding::new(QUIT_KEY, Quit, None),
+    ]);
+    // After the shortcuts, so the menu shows them.
+    cx.set_menus([Menu::new("Oxleaf").items([MenuItem::action("Quit Oxleaf", Quit)])]);
+}
+
 fn main() {
     gpui_kit::application()
         .with_assets(Assets {
@@ -694,12 +731,7 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
-            let save_key = if cfg!(target_os = "macos") {
-                "cmd-s"
-            } else {
-                "ctrl-s"
-            };
-            cx.bind_keys([KeyBinding::new(save_key, Save, Some(KEY_CONTEXT))]);
+            set_up_shortcuts_and_menu(cx);
             Theme::change(ThemeMode::Dark, None, cx);
 
             let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
