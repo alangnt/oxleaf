@@ -12,6 +12,7 @@ Oxleaf is built with [GPUI](https://www.gpui.rs/), the UI framework behind the Z
 - **Compile errors in the editor**: the lines that broke the build are underlined, with the message on hover, and listed below the editor. Click one to jump to its line.
 - **A failed compile keeps the old PDF**: the PDF on disk goes back to what it was before. Your `.tex` edits are kept.
 - **Open any `.tex` file** from the system file picker. If you have unsaved changes, Oxleaf asks to save them first.
+- **Unsaved edits survive quitting**: if Oxleaf quits without asking, such as from the Dock or when the Mac shuts down, it keeps them in a `.tex.unsaved` file and offers to restore them the next time you open the document. This doesn't cover crashes or Force Quit.
 - **Unsaved-changes marker**: the file name shows a `•` until you save.
 
 ## Requirements
@@ -56,7 +57,7 @@ On startup, Oxleaf opens `resume.tex` from the folder you launched it in. If the
 └── src/
     ├── main.rs       # The app: window, editor, preview, error list
     ├── compile.rs    # Runs the script, reads LaTeX's errors, restores the PDF
-    ├── tests.rs      # Tests of the app: saving, opening, closing, marking errors
+    ├── tests.rs      # Tests of the app: saving, opening, closing, quitting, marking errors
     └── play.svg      # Icon of the Compile button
 ```
 

@@ -1,4 +1,4 @@
-//! Tests of the app in a simulated window: saving, opening, closing and marking errors.
+//! Tests of the app in a simulated window: saving, opening, closing, quitting and marking errors.
 //! They only use files in temporary folders, and don't need LaTeX.
 
 use super::*;
@@ -348,6 +348,105 @@ fn reopening_the_open_file_shows_what_was_just_saved(cx: &mut TestAppContext) {
     pick(Some(&path), cx);
     answer("Save", cx);
     assert_eq!(state(window, cx), saved(&path, &text));
+}
+
+// Quitting without closing the window, such as from the Dock
+
+#[gpui_kit::test]
+fn quitting_keeps_the_edits_in_a_rescue_file(cx: &mut TestAppContext) {
+    let dir = TempDir::new("quit-edits");
+    let path = dir.file("a.tex", "old");
+    let window = open_app(&path, cx);
+    let text = type_edit(window, cx);
+
+    cx.update(|cx| cx.shutdown());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+    let rescue = dir.0.join("a.tex.unsaved");
+    assert_eq!(fs::read_to_string(rescue).unwrap(), text);
+}
+
+#[gpui_kit::test]
+fn quitting_without_edits_leaves_no_rescue_file(cx: &mut TestAppContext) {
+    let dir = TempDir::new("quit-clean");
+    open_app(&dir.file("a.tex", "old"), cx);
+    cx.update(|cx| cx.shutdown());
+    assert!(!dir.0.join("a.tex.unsaved").exists());
+}
+
+#[gpui_kit::test]
+fn rescued_edits_can_be_restored(cx: &mut TestAppContext) {
+    let dir = TempDir::new("rescue-restore");
+    let path = dir.file("a.tex", "old");
+    let rescue = dir.file("a.tex.unsaved", "rescued");
+    let window = open_app(&path, cx);
+    assert_prompt("Restore unsaved changes", cx);
+    answer("Restore", cx);
+
+    let restored = state(window, cx);
+    assert_eq!(restored.text, "rescued");
+    assert!(restored.dirty);
+    // Nothing on disk changes until the edits are saved.
+    assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+    assert!(rescue.exists());
+
+    focus_editor(window, cx).dispatch_action(Save);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "rescued");
+    assert!(!rescue.exists());
+}
+
+#[gpui_kit::test]
+fn rescued_edits_can_be_discarded(cx: &mut TestAppContext) {
+    let dir = TempDir::new("rescue-discard");
+    let path = dir.file("a.tex", "old");
+    let rescue = dir.file("a.tex.unsaved", "rescued");
+    let window = open_app(&path, cx);
+    answer("Discard", cx);
+    assert_eq!(state(window, cx), saved(&path, "old"));
+    assert!(!rescue.exists());
+}
+
+#[gpui_kit::test]
+fn quitting_before_answering_keeps_the_rescue_file(cx: &mut TestAppContext) {
+    let dir = TempDir::new("rescue-unanswered");
+    let path = dir.file("a.tex", "old");
+    let rescue = dir.file("a.tex.unsaved", "rescued");
+    open_app(&path, cx);
+    assert_prompt("Restore unsaved changes", cx);
+    cx.update(|cx| cx.shutdown());
+    assert_eq!(fs::read_to_string(&rescue).unwrap(), "rescued");
+}
+
+/// Restored edits that are then dropped must not come back at the next start.
+#[gpui_kit::test]
+fn dropping_restored_edits_removes_the_rescue_file(cx: &mut TestAppContext) {
+    let dir = TempDir::new("rescue-drop");
+    let path = dir.file("a.tex", "old");
+    let rescue = dir.file("a.tex.unsaved", "rescued");
+    let window = open_app(&path, cx);
+    answer("Restore", cx);
+
+    assert!(!click_close(window, cx));
+    answer("Don't Save", cx);
+    assert!(!is_open(cx));
+    cx.update(|cx| cx.shutdown());
+    assert!(!rescue.exists());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+}
+
+#[gpui_kit::test]
+fn opening_a_file_offers_its_rescued_edits(cx: &mut TestAppContext) {
+    let dir = TempDir::new("rescue-open");
+    let other = dir.file("b.tex", "other");
+    dir.file("b.tex.unsaved", "rescued");
+    let window = open_app(&dir.file("a.tex", "old"), cx);
+    assert!(!cx.has_pending_prompt());
+
+    click_open_file(window, cx);
+    pick(Some(&other), cx);
+    assert_prompt("Restore unsaved changes", cx);
+    answer("Restore", cx);
+    assert_eq!(state(window, cx).path, other);
+    assert_eq!(state(window, cx).text, "rescued");
 }
 
 // Marking errors

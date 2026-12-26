@@ -129,13 +129,69 @@ impl Oxleaf {
             asking_to_save: false,
             _editor_changes,
         };
+        // Quitting from the Dock or shutting down doesn't close the window first, so there's no
+        // chance to ask. Keep the unsaved edits for the next start instead.
+        cx.on_app_quit(|this, cx| {
+            if this.dirty {
+                let rescue = rescue_path(&this.path);
+                let source = this.editor.read(cx).value();
+                if let Err(err) = fs::write(&rescue, source.as_str()) {
+                    eprintln!(
+                        "can't keep the unsaved edits in {}: {err}",
+                        rescue.display()
+                    );
+                }
+            }
+            async {}
+        })
+        .detach();
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             view.update(cx, |this, cx| this.should_close(window, cx))
                 .unwrap_or(true)
         });
         this.refresh_preview(cx);
+        this.offer_rescued_edits(window, cx);
         this
+    }
+
+    /// If the app quit with unsaved edits to the open file, asks whether to restore them.
+    fn offer_rescued_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let rescue = rescue_path(&path);
+        let Ok(source) = fs::read_to_string(&rescue) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = cx
+                .update(|window, cx| {
+                    window.prompt(
+                        PromptLevel::Info,
+                        &format!("Restore unsaved changes to {}?", path.display()),
+                        Some(
+                            "Oxleaf quit before they were saved. \
+                             Restoring them doesn't change the file until you save.",
+                        ),
+                        &["Restore", "Discard"],
+                        cx,
+                    )
+                })?
+                .await?;
+            if answer != 0 {
+                fs::remove_file(&rescue)?;
+                return anyhow::Ok(());
+            }
+            this.update_in(cx, |this, window, cx| {
+                if this.path == path {
+                    this.editor
+                        .update(cx, |editor, cx| editor.set_value(source, window, cx));
+                    // The rescue file stays until these edits are saved or dropped.
+                    this.dirty = true;
+                    cx.notify();
+                }
+            })
+        })
+        .detach_and_log_err(cx);
     }
 
     /// Re-renders the PDF next to the open .tex file, off the UI thread.
@@ -215,6 +271,7 @@ impl Oxleaf {
         fs::write(&self.path, source.as_str())
             .map_err(|err| anyhow::anyhow!("failed to save {}: {err}", self.path.display()))?;
         self.dirty = false;
+        fs::remove_file(rescue_path(&self.path)).ok();
         cx.notify();
         Ok(())
     }
@@ -378,7 +435,10 @@ impl Oxleaf {
 
         match answer? {
             0 => this.update_in(cx, |this, window, cx| this.save_or_show_error(window, cx)),
-            1 => Ok(true),
+            1 => {
+                this.update(cx, |this, _| fs::remove_file(rescue_path(&this.path)).ok())?;
+                Ok(true)
+            }
             _ => Ok(false),
         }
     }
@@ -444,6 +504,7 @@ impl Oxleaf {
             this.compile_errors.clear();
             this.load_error = None;
             this.refresh_preview(cx);
+            this.offer_rescued_edits(window, cx);
         })
     }
 }
@@ -592,6 +653,13 @@ fn render_pdf_pages(pdf_path: &Path) -> Result<Vec<(Vec<u8>, f32)>> {
             Ok((png, aspect_ratio))
         })
         .collect()
+}
+
+/// Where the unsaved edits to `path` go when the app quits: `resume.tex.unsaved` for `resume.tex`.
+fn rescue_path(path: &Path) -> PathBuf {
+    let mut rescue = path.as_os_str().to_owned();
+    rescue.push(".unsaved");
+    rescue.into()
 }
 
 fn is_tex_file(path: &Path) -> bool {

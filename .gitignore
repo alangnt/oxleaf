@@ -1,3 +1,4 @@
 *.tex
+*.tex.unsaved
 *.pdf
 /target
