@@ -10,6 +10,7 @@ export max_print_line=10000
 latexmk -pdf -interaction=nonstopmode -file-line-error "$file_name.tex"
 status=$?
 
-rm -f "$file_name.aux" "$file_name.fdb_latexmk" "$file_name.fls" "$file_name.log" "$file_name.out"
+# Remove the helper files but keep the PDF. latexmk doesn't know the ones of Beamer (nav, snm, vrb).
+latexmk -c -e '$clean_ext .= " nav snm vrb"' "$file_name.tex" > /dev/null 2>&1
 
 exit $status
