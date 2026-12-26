@@ -1,6 +1,7 @@
 mod compile;
 
 use std::fs;
+use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -81,13 +82,23 @@ struct Oxleaf {
     _preview_task: Option<Task<()>>,
     /// What went wrong in the last compile; empty if it worked.
     compile_errors: Vec<CompileError>,
+    /// Why `path` couldn't be read. While set, saving is blocked, so the file isn't overwritten.
+    load_error: Option<String>,
     _editor_changes: Subscription,
 }
 
 impl Oxleaf {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let path = PathBuf::from(DEFAULT_TEX_FILE);
-        let source = fs::read_to_string(&path).unwrap_or_default();
+        let (source, load_error) = match fs::read_to_string(&path) {
+            Ok(source) => (source, None),
+            // No file yet: start empty, and Save creates it.
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (String::new(), None),
+            Err(err) => (
+                String::new(),
+                Some(format!("can't read {}: {err}", path.display())),
+            ),
+        };
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language("latex")
@@ -108,7 +119,8 @@ impl Oxleaf {
             preview: Vec::new(),
             preview_loading: false,
             _preview_task: None,
-            compile_errors: Vec::new(),
+            compile_errors: load_error.iter().map(CompileError::general).collect(),
+            load_error,
             _editor_changes,
         };
         this.refresh_preview(cx);
@@ -185,6 +197,9 @@ impl Oxleaf {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        if let Some(err) = &self.load_error {
+            anyhow::bail!("not saved, to protect the file on disk: {err}");
+        }
         let source = self.editor.read(cx).value();
         fs::write(&self.path, source.as_str())
             .map_err(|err| anyhow::anyhow!("failed to save {}: {err}", self.path.display()))?;
@@ -239,6 +254,7 @@ impl Oxleaf {
     /// The errors of the last compile. Clicking one moves the cursor to its line.
     fn render_errors(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let title = match self.compile_errors.len() {
+            _ if self.load_error.is_some() => "Can't open the file".to_string(),
             1 => "Compile failed: 1 error".to_string(),
             count => format!("Compile failed: {count} errors"),
         };
@@ -357,6 +373,7 @@ impl Oxleaf {
                 this.path = path;
                 this.dirty = false;
                 this.compile_errors.clear();
+                this.load_error = None;
                 this.refresh_preview(cx);
             })
         })
