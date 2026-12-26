@@ -56,6 +56,7 @@ On startup, Oxleaf opens `resume.tex` from the folder you launched it in. If the
 └── src/
     ├── main.rs       # The app: window, editor, preview, error list
     ├── compile.rs    # Runs the script, reads LaTeX's errors, restores the PDF
+    ├── tests.rs      # Tests of the app: saving, opening, closing, marking errors
     └── play.svg      # Icon of the Compile button
 ```
 

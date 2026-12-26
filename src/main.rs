@@ -1,4 +1,6 @@
 mod compile;
+#[cfg(test)]
+mod tests;
 
 use std::fs;
 use std::io;
@@ -91,8 +93,8 @@ struct Oxleaf {
 }
 
 impl Oxleaf {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let path = PathBuf::from(DEFAULT_TEX_FILE);
+    /// Opens `path`; if there's no such file, the editor starts empty and Save creates it.
+    fn new(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (source, load_error) = match fs::read_to_string(&path) {
             Ok(source) => (source, None),
             // No file yet: start empty, and Save creates it.
@@ -639,7 +641,7 @@ fn main() {
                     ..Default::default()
                 },
                 cx,
-                |window, cx| cx.new(|cx| Oxleaf::new(window, cx)),
+                |window, cx| cx.new(|cx| Oxleaf::new(DEFAULT_TEX_FILE.into(), window, cx)),
             )
             .detach_and_log_err(cx);
             cx.activate(true);
